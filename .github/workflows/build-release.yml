@@ -143,7 +143,19 @@ jobs:
             $isa = @("-DGGML_AVX=ON", "-DGGML_AVX2=ON", "-DGGML_AVX512=OFF", "-DGGML_AVX512_VBMI=OFF", "-DGGML_AVX512_VNNI=OFF", "-DGGML_AVX512_BF16=OFF", "-DGGML_AVX_VNNI=OFF")
             $llamafile = "ON"
           }
-          git clone --depth 1 https://github.com/0xShug0/audio.cpp.git audio-cpp
+          git clone https://github.com/0xShug0/audio.cpp.git audio-cpp
+          if ($LASTEXITCODE -ne 0) { throw "Engine clone failed" }
+          git -C audio-cpp checkout --detach 4000f0c
+          if ($LASTEXITCODE -ne 0) { throw "Pinned engine checkout failed" }
+          $patch = Join-Path $env:GITHUB_WORKSPACE "yue2-hybrid.patch"
+          git -C audio-cpp apply --check $patch
+          if ($LASTEXITCODE -ne 0) { throw "Hybrid patch validation failed" }
+          git -C audio-cpp apply $patch
+          if ($LASTEXITCODE -ne 0) { throw "Hybrid patch application failed" }
+          git -C audio-cpp diff --check
+          if ($LASTEXITCODE -ne 0) { throw "Hybrid source diff check failed" }
+          git -C audio-cpp diff --stat
+          Write-Host "Hybrid Vulkan/CPU VAE patch applied"
           # NOTE: do not put '#' comment lines inside the backtick-continued
           # cmake call below. PowerShell ends the statement at the comment, so
           # the next '-D...' line then runs as its own command and fails with
