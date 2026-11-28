@@ -1,0 +1,49 @@
+From 6d715b0fc7fd8a72dbee0889f8fff8ab66dd1a83 Mon Sep 17 00:00:00 2001
+From: tilouwm <113066560+tilouwm@users.noreply.github.com>
+Date: Sat, 28 Nov 2026 01:58:49 -0500
+Subject: [PATCH] Use CPU VAE decoding with Vulkan YuE2 generation
+
+---
+ src/models/yue2/pipeline.cpp | 17 ++++++++++++++++-
+ 1 file changed, 16 insertions(+), 1 deletion(-)
+
+diff --git a/src/models/yue2/pipeline.cpp b/src/models/yue2/pipeline.cpp
+index b9124f0b..4e6470bd 100644
+--- a/src/models/yue2/pipeline.cpp
++++ b/src/models/yue2/pipeline.cpp
+@@ -466,9 +466,23 @@ private:
+         options.graph_arena_bytes = vae_graph_arena_bytes;
+         options.weight_storage_type = vae_weight_type;
+         const auto start = Clock::now();
++        auto* vae_execution = execution;
++
++        if (execution->backend_type() == core::BackendType::Vulkan) {
++            core::BackendConfig cpu_config;
++            cpu_config.type = core::BackendType::Cpu;
++            cpu_config.device = 0;
++            cpu_config.threads = execution->config().threads;
++
++            vae_cpu_execution =
++                std::make_unique<core::ExecutionContext>(cpu_config);
++
++            vae_execution = vae_cpu_execution.get();
++        }
++
+         vae = std::make_unique<codecs::OobleckAudioVaeRuntime>(
+             assets->vae_weights,
+-            *execution,
++            *vae_execution,
+             std::move(config),
+             options);
+         engine::debug::timing_log_scalar("yue2.vae.init_ms", engine::debug::elapsed_ms(start));
+@@ -513,6 +527,7 @@ private:
+     int64_t nar_overlap_frames = 0;
+     bool nar_prefix_cache = false;
+     bool compact_kv = false;
++    std::unique_ptr<core::ExecutionContext> vae_cpu_execution;
+     std::unique_ptr<codecs::OobleckAudioVaeRuntime> vae;
+     std::unique_ptr<Yue2ARRuntime> ar;
+     std::unique_ptr<Yue2NARRuntime> nar;
+-- 
+2.50.1.windows.1
+
