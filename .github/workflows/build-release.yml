@@ -1,131 +1,6 @@
-name: Build & Release Yue2 Studio Standalone App
 
-# One artifact per OS, each with every backend compiled in:
-#   Windows: CPU + CUDA + Vulkan | Linux: CPU + CUDA + Vulkan | macOS: CPU + Metal
-# The in-app backend dropdown (auto/cuda/cpu/vulkan/metal) selects at RUNTIME.
-# Upstream audio.cpp CMake allows CUDA+Vulkan together (only CUDA+HIP is
-# forbidden); its helper scripts just package them separately. Here we
-# configure CMake directly to get a single all-backend binary. All heavy
-# compilation happens in CI, so low-disk-space users never build locally.
-# Models are never bundled — they download on first run from inside the app
-# (~2.6GB q4_0 / ~4.2GB q8_0 / ~7.2GB bf16).
-
-on:
-  push:
-    tags:
-      - 'v*'
-  workflow_dispatch:
-    inputs:
-      windows:
-        description: 'Build Windows (CPU+CUDA+Vulkan)'
-        type: boolean
-        default: true
-      linux:
-        description: 'Build Linux (CPU+CUDA+Vulkan)'
-        type: boolean
-        default: true
-      mac:
-        description: 'Build macOS Metal (arm64)'
-        type: boolean
-        default: true
-      cpu_arch:
-        description: 'Windows CPU architecture profile'
-        type: choice
-        options: [avx2, baseline]
-        default: avx2
-      cuda_arch:
-        description: 'CUDA coverage: nocuda=CPU+Vulkan only (fastest), wider = slower build'
-        type: choice
-        options: ['rtx3040', 'rtx203040', 'gtx10plus', 'legacy', 'wide', 'full', 'nocuda']
-        default: 'rtx3040'
-      appimage:
-        description: 'Build Linux AppImage'
-        type: boolean
-        default: true
-      rpm:
-        description: 'Build Linux RPM'
-        type: boolean
-        default: true
-
-env:
-  PYTHON_VERSION: '3.11'
-  # Pinned toolchain versions (mirrors upstream audio.cpp release.yml).
-  CUDA_VERSION_WINDOWS: '12.8.1'
-  CUDA_VERSION_LINUX: '12.8.1'
-  VULKAN_VERSION: '1.4.357.0'
-  # Default CUDA coverage (biggest CI time saver). Upstream portable default on
-  # CUDA 12.8 compiles every .cu 9x (50/61/70-virtual + 75-real + 80-virtual +
-  # 86-real + 89-real + 90-virtual + 120a-real). Presets (see cuda_arch input):
-  # rtx3040=86;89 (RTX 30/40, ~2/9 nvcc work) | rtx203040=+75 (RTX 20/GTX 16)
-  # gtx10plus=+61 (GTX 10xx) | legacy=+52 (GTX 9xx) | wide=trimmed 6-arch
-  # (+datacenter, +Blackwell native) | full=upstream 9-arch (max compat)
-  # nocuda=CPU+Vulkan only: skips the toolkit install and nvcc entirely.
-  # Older cards than the preset lose CUDA and fall back to CPU/Vulkan.
-  CUDA_ARCHES: '86;89'
-
-jobs:
-  # ================= Windows: CPU + CUDA + Vulkan =================
-  windows:
-    name: Windows x64 (CPU+CUDA+Vulkan)
-    # Pinned: windows-latest now ships VS18 (MSVC 19.51, VS 2026) which CUDA 12.8's
-    # nvcc rejects in host_config.h (fatal C1189, only VS 2017-2022 allowed).
-    # Upstream audio.cpp builds on windows-2022, so stay here.
-    runs-on: windows-2022
-    if: github.event_name != 'workflow_dispatch' || inputs.windows
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: ${{ env.PYTHON_VERSION }}
-          architecture: 'x64'
-          cache: 'pip'
-
-      - name: Install Python dependencies
-        shell: pwsh
-        run: |
-          pip install --upgrade pip
-          pip install -r requirements.txt
-
-      - name: Set up MSVC environment
-        uses: ilammy/msvc-dev-cmd@v1
-        with:
-          arch: x64
-
-      - name: Install CUDA Toolkit
-        # Skipped for nocuda (CPU+Vulkan build): no nvcc needed. Empty on tag
-        # pushes, so this is true there and the toolkit still installs.
-        if: ${{ inputs.cuda_arch != 'nocuda' }}
-        uses: Jimver/cuda-toolkit@v0.2.36
-        id: cuda-toolkit
-        with:
-          cuda: ${{ env.CUDA_VERSION_WINDOWS }}
-          method: 'local'
-          # Installer download is already cached by the action
-          # (use-github-cache/use-local-cache default true). Do NOT add a
-          # manual actions/cache of the install dir (multi-GB, registry + VS
-          # integration don't restore from a file copy). Kept full 'local'
-          # install for correctness; trim via sub-packages only after
-          # validating the exact nvcc/cudart/cublas/cufft component set.
-          use-github-cache: 'true'
-          use-local-cache: 'true'
-
-      - name: Install Vulkan SDK
-        shell: pwsh
-        run: |
-          curl.exe -o "$env:RUNNER_TEMP\VulkanSDK-Installer.exe" -L "https://sdk.lunarg.com/sdk/download/${env:VULKAN_VERSION}/windows/vulkansdk-windows-X64-${env:VULKAN_VERSION}.exe"
-          & "$env:RUNNER_TEMP\VulkanSDK-Installer.exe" --accept-licenses --default-answer --confirm-command install
-          Add-Content $env:GITHUB_ENV "VULKAN_SDK=C:\VulkanSDK\${env:VULKAN_VERSION}"
-          Add-Content $env:GITHUB_PATH "C:\VulkanSDK\${env:VULKAN_VERSION}\bin"
-
-      - name: Build audio.cpp (CPU+CUDA+Vulkan, distributable)
-        shell: pwsh
-        run: |
-          # Direct CMake: the helper scripts (build_windows.ps1 presets) force a
-          # single GPU backend, but upstream CMake itself only forbids CUDA+HIP,
-          # so CUDA+Vulkan configure fine together.
+    
+  
           # CUDA arches: trimmed env.CUDA_ARCHES (6 entries) instead of the
           # upstream 9-arch portable default — every .cu compiles Nx, so this
           # is the biggest build-time lever. 90-virtual PTX keeps
@@ -175,15 +50,19 @@ jobs:
           $engineCuda = @("-DENGINE_ENABLE_CUDA=ON", "-DENGINE_ENABLE_CUDA_GRAPHS=ON")
           $cudaArchFlag = @()
           
-          # Use forward slashes to prevent PowerShell's trailing backslash from escaping the implicit closing quote
-          $cudaRootFlag = @("-DCUDAToolkit_ROOT=$($env:CUDA_PATH.Replace('\', '/'))")
-          
+          $cudaRootFlag = @()
+          $cudaCompilerFlag = @()
           if ($noCuda) {
             $engineCuda = @("-DENGINE_ENABLE_CUDA=OFF", "-DENGINE_ENABLE_CUDA_GRAPHS=OFF")
-            $cudaRootFlag = @()
-          } elseif (-not [string]::IsNullOrEmpty($cudaArches) -and $cudaArches -ne "full") {
-            $cudaArchFlag = @("-DCMAKE_CUDA_ARCHITECTURES=$cudaArches")
+          } else {
+            if ([string]::IsNullOrEmpty($env:CUDA_PATH)) { throw "CUDA_PATH is missing after CUDA toolkit installation" }
+            $cudaRootFlag = @("-DCUDAToolkit_ROOT=$($env:CUDA_PATH.Replace('\', '/'))")
+            $cudaCompilerFlag = @("-DCMAKE_CUDA_FLAGS=-Xcompiler=/utf-8 -allow-unsupported-compiler")
+            if (-not [string]::IsNullOrEmpty($cudaArches) -and $cudaArches -ne "full") {
+              $cudaArchFlag = @("-DCMAKE_CUDA_ARCHITECTURES=$cudaArches")
+            }
           }
+
           cmake -S audio-cpp -B build/windows-all-release -G Ninja `
             -DCMAKE_BUILD_TYPE=Release `
             -DCMAKE_C_FLAGS=/utf-8 "-DCMAKE_CXX_FLAGS=/utf-8 /EHsc" `
@@ -197,7 +76,7 @@ jobs:
             -DAUDIOCPP_MODEL_SET=custom -DAUDIOCPP_MODELS=yue2 `
             @cudaArchFlag `
             @cudaRootFlag `
-            "-DCMAKE_CUDA_FLAGS=-Xcompiler=/utf-8 -allow-unsupported-compiler"
+            @cudaCompilerFlag
           if (-not (Select-String -Path build/windows-all-release/CMakeCache.txt -Pattern "^GGML_OPENMP_ENABLED:INTERNAL=ON$" -Quiet)) {
             throw "OpenMP was requested but ggml did not configure GGML_OPENMP_ENABLED=ON."
           }
@@ -210,10 +89,12 @@ jobs:
           # Any backend DLLs produced by the build (shared-backend layout).
           Get-ChildItem -Path (Split-Path $cli.FullName -Parent) -Filter *.dll -ErrorAction SilentlyContinue | ForEach-Object { Copy-Item $_.FullName bin\ -Force }
           # CUDA runtime DLLs (always dynamic) from the toolkit.
-          foreach ($d in @("$env:CUDA_PATH\bin", "$env:CUDA_PATH\bin\x64", "$env:CUDA_PATH\lib")) {
-            if (Test-Path $d) {
-              foreach ($pat in @("cudart64_*.dll", "cublas64_*.dll", "cublasLt64_*.dll", "cufft64_*.dll")) {
-                Copy-Item "$d\$pat" bin\ -Force -ErrorAction SilentlyContinue
+          if (-not $noCuda) {
+            foreach ($d in @("$env:CUDA_PATH\bin", "$env:CUDA_PATH\bin\x64", "$env:CUDA_PATH\lib")) {
+              if (Test-Path $d) {
+                foreach ($pat in @("cudart64_*.dll", "cublas64_*.dll", "cublasLt64_*.dll", "cufft64_*.dll")) {
+                  Copy-Item "$d\$pat" bin\ -Force -ErrorAction SilentlyContinue
+                }
               }
             }
           }
@@ -312,219 +193,4 @@ jobs:
           # Installer download is already cached by the action
           # (use-github-cache/use-local-cache default true); the remaining
           # cost is install + compile, addressed below via trimmed arches.
-          use-github-cache: 'true'
-          use-local-cache: 'true'
 
-      - name: Cache ccache (C/C++/CUDA rebuilds)
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/ccache
-          # Fresh VMs start at 0% hits without this — the launcher flags below
-          # only pay off across runs. Exact-key miss + prefix restore is the
-          # intended pattern: each run saves a new entry, restores the latest.
-          key: ccache-linux-cuda${{ env.CUDA_VERSION_LINUX }}-gcc13-${{ hashFiles('.github/workflows/build-release.yml') }}-${{ github.sha }}
-          restore-keys: |
-            ccache-linux-cuda${{ env.CUDA_VERSION_LINUX }}-gcc13-${{ hashFiles('.github/workflows/build-release.yml') }}-
-            ccache-linux-cuda${{ env.CUDA_VERSION_LINUX }}-gcc13-
-
-      - name: Build audio.cpp (CPU+CUDA+Vulkan, portable)
-        shell: bash
-        run: |
-          set -euxo pipefail
-          # Direct CMake for the same reason as Windows: helper scripts allow
-          # only one GPU backend, upstream CMake allows CUDA+Vulkan together.
-          # --native-cpu OFF equivalent = portable kernels (no -march=native →
-          # no AVX-512-only binary that dies with SIGILL on older CPUs).
-          # CUDA coverage presets from the cuda_arch picker (default '86;89'):
-          # each .cu compiles Nx. 'full' omits the flag and restores the
-          # 9-arch portable default. The *) branch keeps raw arch lists working.
-          CUDA_PRESET="${{ inputs.cuda_arch }}"
-          if [ -z "$CUDA_PRESET" ]; then CUDA_PRESET="$CUDA_ARCHES"; fi
-          case "$CUDA_PRESET" in
-            "rtx3040") CUDA_ARCHES="86;89" ;;
-            "rtx203040") CUDA_ARCHES="75;86;89" ;;
-            "gtx10plus") CUDA_ARCHES="61;75;86;89" ;;
-            "legacy") CUDA_ARCHES="52;61;75;86;89" ;;
-            "wide") CUDA_ARCHES="75-real;80-virtual;86-real;89-real;90-virtual;120a-real" ;;
-            "nocuda") CUDA_ARCHES="nocuda" ;;
-            "full") CUDA_ARCHES="full" ;;
-            *) CUDA_ARCHES="$CUDA_PRESET" ;;
-          esac
-          # No CUDA at all: ggml CUDA backend off (CPU+Vulkan build, fastest).
-          ENGINE_CUDA_ARGS=("-DENGINE_ENABLE_CUDA=ON" "-DENGINE_ENABLE_CUDA_GRAPHS=ON")
-          if [ "$CUDA_ARCHES" = "nocuda" ]; then ENGINE_CUDA_ARGS=("-DENGINE_ENABLE_CUDA=OFF" "-DENGINE_ENABLE_CUDA_GRAPHS=OFF"); fi
-          # Array (not a plain string): ';' must never be unquoted in bash,
-          # and a quoted-empty string would reach cmake as a bogus empty arg.
-          CUDA_ARCH_ARGS=()
-          if [ -n "$CUDA_ARCHES" ] && [ "$CUDA_ARCHES" != "full" ] && [ "$CUDA_ARCHES" != "nocuda" ]; then CUDA_ARCH_ARGS=("-DCMAKE_CUDA_ARCHITECTURES=$CUDA_ARCHES"); fi
-          git clone --depth 1 https://github.com/0xShug0/audio.cpp.git audio-cpp
-          export CC=gcc-13 CXX=g++-13 CUDAHOSTCXX=g++-13
-          export CCACHE_DIR="$HOME/.cache/ccache"
-          export CCACHE_MAXSIZE="2G"
-          # nvcc embeds time macros; without this ccache never hits on .cu files.
-          export CCACHE_SLOPPINESS="time_macros,include_file_mtime,include_file_ctime,pch_defines,file_macro"
-          ccache -z || true
-          cmake -S audio-cpp -B build/linux-all-release -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_CUDA_COMPILER_LAUNCHER=ccache \
-            "${ENGINE_CUDA_ARGS[@]}" \
-            -DENGINE_ENABLE_VULKAN=ON \
-            -DENGINE_ENABLE_NATIVE_CPU=OFF \
-            -DENGINE_ENABLE_LLAMAFILE=ON \
-            -DAUDIOCPP_DEPLOYMENT_BUILD=ON \
-            -DAUDIOCPP_MODEL_SET=custom -DAUDIOCPP_MODELS=yue2 \
-            "${CUDA_ARCH_ARGS[@]}"
-          cmake --build build/linux-all-release --parallel "$(nproc)" --target audiocpp_cli
-          ccache -s || true
-          mkdir -p bin
-          CLI_BIN=$(find build/linux-all-release -type f -name audiocpp_cli | head -n 1)
-          if [ -z "$CLI_BIN" ]; then echo "audiocpp_cli not found after build"; exit 1; fi
-          cp "$CLI_BIN" bin/
-          # Any shared backend libs produced by the build.
-          find "$(dirname "$CLI_BIN")" -maxdepth 1 -name "*.so*" -type f -exec cp {} bin/ \; || true
-          ls -la bin
-          # Prove all three backends compiled in (informational: no GPU on runner).
-          ./bin/audiocpp_cli --list-devices || ./bin/audiocpp_cli --help | head -n 40
-
-      - name: Verify 64-bit binary (Linux x86_64)
-        shell: bash
-        run: |
-          set -euxo pipefail
-          uname -m | grep -q "x86_64"
-          file bin/audiocpp_cli | grep -q "x86-64"
-          python3 -c "import struct; assert struct.calcsize('P')*8 == 64, 'Python is not 64-bit'"
-          echo "Linux x86_64 check passed."
-
-      - name: Package standalone app (Linux)
-        shell: bash
-        run: |
-          set -euxo pipefail
-          BIN_ARGS=(--add-binary "bin/audiocpp_cli:bin")
-          for so in bin/*.so*; do [ -f "$so" ] && BIN_ARGS+=(--add-binary "$so:bin"); done
-          pyinstaller --noconfirm --onedir --windowed --name "Yue2Studio" \
-            "${BIN_ARGS[@]}" \
-            --collect-all customtkinter \
-            app/main.py
-          tar -czf Yue2Studio-Linux-x64.tar.gz -C dist Yue2Studio
-
-      - name: Build AppImage (Linux x86_64)
-        if: github.event_name != 'workflow_dispatch' || inputs.appimage
-        shell: bash
-        run: |
-          set -euxo pipefail
-          rm -rf AppDir
-          mkdir -p AppDir/usr/bin AppDir/usr/share/applications AppDir/usr/share/icons/hicolor/256x256/apps
-          cp -a dist/Yue2Studio/. AppDir/usr/bin/
-          cp packaging/Yue2Studio.desktop AppDir/
-          cp packaging/Yue2Studio.desktop AppDir/usr/share/applications/
-          cp app/icon.png AppDir/Yue2Studio.png
-          cp app/icon.png AppDir/.DirIcon
-          cp app/icon.png AppDir/usr/share/icons/hicolor/256x256/apps/Yue2Studio.png
-          printf '#!/bin/sh\nHERE="$(dirname "$(readlink -f "$0")")"\nexec "$HERE/usr/bin/Yue2Studio" "$@"\n' > AppDir/AppRun
-          chmod +x AppDir/AppRun AppDir/usr/bin/Yue2Studio
-          wget -q https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage -O appimagetool.AppImage
-          chmod +x appimagetool.AppImage
-          ./appimagetool.AppImage --appimage-extract-and-run AppDir Yue2Studio-Linux-x64.AppImage
-          ls -la Yue2Studio-Linux-x64.AppImage
-
-      - name: Build RPM (Linux x86_64)
-        if: github.event_name != 'workflow_dispatch' || inputs.rpm
-        shell: bash
-        run: |
-          set -euxo pipefail
-          VERSION="${GITHUB_REF_NAME#v}"
-          if [[ "$GITHUB_REF" != refs/tags/v* ]]; then VERSION="0.0.0"; fi
-          echo "RPM version: $VERSION"
-          mkdir -p ~/rpmbuild/{BUILD,RPMS,SOURCES,SPECS,SRPMS}
-          sed "s/@VERSION@/${VERSION}/" packaging/yue2studio.spec > ~/rpmbuild/SPECS/yue2studio.spec
-          rpmbuild -bb --define "srcdir ${PWD}" ~/rpmbuild/SPECS/yue2studio.spec
-          cp ~/rpmbuild/RPMS/x86_64/yue2studio-*.x86_64.rpm ./Yue2Studio-Linux-x64.rpm
-          ls -la Yue2Studio-Linux-x64.rpm
-
-      - name: Upload build artifacts (Linux)
-        uses: actions/upload-artifact@v4
-        with:
-          name: Yue2Studio-Linux-x64
-          path: |
-            Yue2Studio-Linux-x64.tar.gz
-            Yue2Studio-Linux-x64.AppImage
-            Yue2Studio-Linux-x64.rpm
-
-  # ================= macOS Metal =================
-  macos:
-    name: macOS Metal (arm64)
-    runs-on: macos-14
-    if: github.event_name != 'workflow_dispatch' || inputs.mac
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: ${{ env.PYTHON_VERSION }}
-          cache: 'pip'
-
-      - name: Install Python dependencies
-        shell: bash
-        run: |
-          pip install --upgrade pip
-          pip install -r requirements.txt
-
-      - name: Build audio.cpp (Metal backend)
-        shell: bash
-        run: |
-          set -euxo pipefail
-          git clone --depth 1 https://github.com/0xShug0/audio.cpp.git audio-cpp
-          cd audio-cpp
-          ./scripts/build_metal.sh --native-cpu OFF --model-set custom --models yue2 --target audiocpp_cli
-          mkdir -p ../bin
-          CLI_BIN=$(find build -type f -name audiocpp_cli | head -n 1)
-          if [ -z "$CLI_BIN" ]; then echo "audiocpp_cli not found after build"; exit 1; fi
-          cp "$CLI_BIN" ../bin/
-          ls -la ../bin
-
-      - name: Verify 64-bit binary (macOS arm64)
-        shell: bash
-        run: |
-          set -euxo pipefail
-          uname -m | grep -q "arm64"
-          file bin/audiocpp_cli | grep -q "arm64"
-          python3 -c "import struct; assert struct.calcsize('P')*8 == 64, 'Python is not 64-bit'"
-          echo "macOS arm64 check passed."
-
-      - name: Package standalone app (macOS)
-        shell: bash
-        run: |
-          set -euxo pipefail
-          pyinstaller --noconfirm --onedir --windowed --name "Yue2Studio" \
-            --add-binary "bin/audiocpp_cli:bin" \
-            --collect-all customtkinter \
-            app/main.py
-          cd dist
-          zip -r ../Yue2Studio-macOS-arm64.zip Yue2Studio.app
-
-      - name: Upload build artifacts (macOS)
-        uses: actions/upload-artifact@v4
-        with:
-          name: Yue2Studio-macOS-arm64
-          path: Yue2Studio-macOS-arm64.zip
-
-  release:
-    name: Publish GitHub Release
-    needs: [windows, linux, macos]
-    if: always() && (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch')
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - name: Download all built artifacts
-        uses: actions/download-artifact@v4
-        with:
-          path: release-assets
-
-      - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          files: release-assets/*/*
-          generate_release_notes: true
